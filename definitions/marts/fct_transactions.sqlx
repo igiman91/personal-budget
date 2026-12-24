@@ -1,0 +1,86 @@
+config {
+  type: "table",
+  schema: "budget_marts",
+  name: "fct_transactions",
+  bigquery: {
+    partitionBy: "tx_date",
+    clusterBy: ["account_id", "budget_category"]
+  }
+}
+
+WITH base AS (
+  SELECT
+    s.account_id,
+    s.tx_id,
+    COALESCE(s.posted_date, s.transacted_date) AS tx_date,
+    DATE_TRUNC(COALESCE(s.posted_date, s.transacted_date), MONTH) AS tx_month,
+    s.currency,
+    s.amount AS raw_amount,
+    COALESCE(a.account_type, 'unknown') AS account_type,
+    COALESCE(a.institution, s.institution) AS institution,
+    COALESCE(a.account_name, s.account_name) AS account_name,
+    s.description,
+    s.merchant_clean,
+    s.updated_at
+  FROM ${ref("transactions_df")} AS s
+  LEFT JOIN ${ref("dim_accounts")} AS a
+    ON s.account_id = a.account_id
+  WHERE s.pending = FALSE
+    AND COALESCE(s.posted_date, s.transacted_date) IS NOT NULL
+),
+matched AS (
+  SELECT
+    b.*,
+    r.category,
+    r.subcategory,
+    COALESCE(r.is_transfer, FALSE) AS rule_is_transfer
+  FROM base AS b
+  LEFT JOIN ${ref("category_rules")} AS r
+    ON r.pattern IS NOT NULL
+   AND r.pattern != ''
+   AND REGEXP_CONTAINS(UPPER(b.description), r.pattern)
+  QUALIFY ROW_NUMBER() OVER (
+    PARTITION BY b.account_id, b.tx_id
+    ORDER BY
+      CASE WHEN r.priority IS NULL THEN 1 ELSE 0 END,
+      r.priority ASC
+  ) = 1
+),
+classified AS (
+  SELECT
+    *,
+    (
+      rule_is_transfer
+      OR REGEXP_CONTAINS(
+        UPPER(description),
+        r'(AUTOPAY|PAYMENT THANK YOU|ONLINE PAYMENT|TRANSFER TO|TRANSFER FROM)'
+      )
+    ) AS is_internal_transfer,
+    CASE
+      WHEN account_type = 'credit_card' AND raw_amount > 0 THEN -raw_amount
+      WHEN account_type = 'credit_card' AND raw_amount < 0 THEN ABS(raw_amount)
+      ELSE raw_amount
+    END AS cash_flow_amount
+  FROM matched
+)
+
+SELECT
+  account_id,
+  tx_id,
+  tx_date,
+  tx_month,
+  institution,
+  account_name,
+  account_type,
+  currency,
+  description,
+  merchant_clean,
+  IF(is_internal_transfer, 'Transfer / Payment', COALESCE(category, 'Uncategorized')) AS budget_category,
+  COALESCE(subcategory, 'General') AS budget_subcategory,
+  is_internal_transfer,
+  raw_amount,
+  cash_flow_amount,
+  IF(NOT is_internal_transfer AND cash_flow_amount < 0, ABS(cash_flow_amount), 0) AS spend_amount,
+  IF(NOT is_internal_transfer AND cash_flow_amount > 0, cash_flow_amount, 0) AS inflow_amount,
+  updated_at
+FROM classified

@@ -1,0 +1,14 @@
+config {
+  type: "assertion",
+  schema: "budget_assertions",
+  name: "assert_unique_posted_transactions"
+}
+
+SELECT
+  account_id,
+  tx_id,
+  COUNT(*) AS row_count
+FROM ${ref("transactions_df")}
+GROUP BY 1, 2
+HAVING row_count > 1
+   OR COUNTIF(amount IS NULL) > 0

@@ -1,0 +1,20 @@
+config {
+    type: "view",
+    schema: "budget_marts",
+    name: "mart_monthly_budget"
+}
+
+SELECT
+  tx_month,
+  budget_category,
+  COUNT(*) AS tx_count,
+  ROUND(SUM(spend_amount), 2) AS total_spend,
+  ROUND(SUM(inflow_amount), 2) AS total_inflow,
+  ROUND(SUM(cash_flow_amount), 2) AS net_cash_flow
+FROM
+  ${ref("fct_transactions")}
+WHERE
+  is_internal_transfer = FALSE
+GROUP BY
+  1,
+  2

@@ -1,0 +1,51 @@
+config {
+  type: "incremental",
+  schema: "budget_stg",
+  name: "transactions_df",
+  uniqueKey: ["account_id", "tx_id"],
+  bigquery: {
+    partitionBy: "posted_date",
+    clusterBy: ["account_id", "pending"],
+    updatePartitionFilter: "posted_date >= DATE_SUB(CURRENT_DATE(), INTERVAL 30 DAY)"
+  }
+}
+
+WITH source_rows AS (
+  SELECT
+    account_id,
+    tx_id,
+    COALESCE(institution, 'Unknown') AS institution,
+    COALESCE(account_name, 'Unnamed Account') AS account_name,
+    account_balance,
+    COALESCE(currency, 'USD') AS currency,
+    amount,
+    COALESCE(pending, FALSE) AS pending,
+    IF(posted_ts IS NOT NULL AND posted_ts > 0, TIMESTAMP_SECONDS(posted_ts), NULL) AS posted_at,
+    IF(posted_ts IS NOT NULL AND posted_ts > 0, DATE(TIMESTAMP_SECONDS(posted_ts)), NULL) AS posted_date,
+    IF(transacted_ts IS NOT NULL AND transacted_ts > 0, TIMESTAMP_SECONDS(transacted_ts), NULL) AS transacted_at,
+    IF(transacted_ts IS NOT NULL AND transacted_ts > 0, DATE(TIMESTAMP_SECONDS(transacted_ts)), NULL) AS transacted_date,
+    TRIM(COALESCE(description, '')) AS description,
+    REGEXP_REPLACE(
+      UPPER(TRIM(COALESCE(description, ''))),
+      r'\s+#?[0-9A-Z\-]{3,}$',
+      ''
+    ) AS merchant_clean,
+    batch_id AS last_batch_id,
+    ingested_at AS updated_at
+  FROM ${ref("simplefin_transactions_raw")}
+  WHERE tx_id IS NOT NULL
+    AND amount IS NOT NULL
+    ${when(incremental(),
+      `AND ingested_at >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 14 DAY)`,
+      ``
+    )}
+)
+
+SELECT *
+FROM source_rows
+QUALIFY ROW_NUMBER() OVER (
+  PARTITION BY account_id, tx_id
+  ORDER BY
+    CASE WHEN pending = FALSE THEN 1 ELSE 0 END DESC,
+    updated_at DESC
+) = 1
