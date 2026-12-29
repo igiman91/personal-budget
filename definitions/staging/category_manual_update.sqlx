@@ -1,0 +1,20 @@
+config {
+  type: "incremental",
+  database: "taygor-personal-budget",
+  schema: "budget_stg",
+  name: "category_manual_update",
+  uniqueKey: ["tx_id"]
+}
+
+SELECT
+  TRIM(CAST(tx_id AS STRING)) AS tx_id,
+  TRIM(CAST(description AS STRING)) AS description,
+  TRIM(CAST(category AS STRING)) AS category,
+  TRIM(CAST(subcategory AS STRING)) AS subcategory,
+  CAST(notes AS STRING) AS notes,
+  CURRENT_TIMESTAMP() AS updated_at
+FROM ${ref("category_manual_update_ext")}
+WHERE tx_id IS NOT NULL
+  AND TRIM(CAST(tx_id AS STRING)) != ''
+  AND category IS NOT NULL
+  AND TRIM(CAST(category AS STRING)) != ''
